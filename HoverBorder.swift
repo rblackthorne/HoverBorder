@@ -1,4 +1,4 @@
-// HoverBorder Redux — attempts to mimic the mouse-hover border effect on windows found in some Linux window managers, like Omarchy.
+// HoverBorder Redux — A macOS utility that highlights the window beneath your hovered mouse cursor with a customizable border and glow, including windows in the background. HoverBorder is an experimental approach to improving window visibility and navigation on the Mac. attempts to mimic the mouse-hover border effect on windows found in some Linux window managers, like Omarchy.
 // Complete re-write from 0.9, now different bugs, including: custom color picker does not work, Glow is supposed to be more like an adjustable dropshadow on the outside of a window, border draws over dock inappropriately, borders draw around Stage Manager previews, border is not sticky enough and drifts when windows are moved quickly.
 
 import Cocoa
