@@ -2,9 +2,11 @@
 
 **HoverBorder 0.95**
 
-Complete rewrite. HoverBorder Redux, versioned as 0.95.
+Complete rewrite. HoverBorder Redux, versioned as 0.95. 
 
-HoverBorder attempts to mimic the mouse-hover border effect on windows found in some Linux window managers, like Omarchy.
+HoverBorder is a macOS utility that highlights the window beneath your hovered mouse cursor with a customizable border or glow, including windows in the background. HoverBorder is an experimental approach to improving window visibility and navigation on the Mac.
+
+HoverBorder attempts to mimic the mouse-hover border effect on windows found in some Linux window managers, like Omarchy. 
 
 ### What's New
 
