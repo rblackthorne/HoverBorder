@@ -1,534 +1,1548 @@
-// HoverBorder Redux — A macOS utility that highlights the window beneath your hovered mouse cursor with a customizable border and glow, including windows in the background. HoverBorder is an experimental approach to improving window visibility and navigation on the Mac. attempts to mimic the mouse-hover border effect on windows found in some Linux window managers, like Omarchy.
-// Complete re-write from 0.9, now different bugs, including: custom color picker does not work, Glow is supposed to be more like an adjustable dropshadow on the outside of a window, border draws over dock inappropriately, borders draw around Stage Manager previews, border is not sticky enough and drifts when windows are moved quickly.
+// HoverBorder Redux
+//
+// A macOS utility that highlights the window beneath your hovered mouse cursor with a customizable border, glow, or shadow, including windows in the background. 
+// HoverBorder is an experimental approach to improving window visibility and navigation on the Mac.
+// Highlights the window beneath the mouse cursor without activating it. 
+// But, conflicts with some focus apps like FocusBlur and does not render at all if those are running concurrently.
+// And custom color picker is not working still.
+//
+// Features:
+// - Border, Glow, and Shadow highlighting
+// - Foreground-window occlusion clipping
+// - Native macOS custom color selection
+// - Context-sensitive preferences
+// - Adjustable border, glow, and shadow properties
+//
+// Default corner radius: 14 pt
 
 import Cocoa
+import CoreGraphics
+
 
 // MARK: - Configuration
 
 enum Config {
+
     static var borderWidth: CGFloat = 3.0
     static var borderColor: NSColor = .systemBlue
-    static var cornerRadius: CGFloat = 8.0
-    static var pollInterval: TimeInterval = 0.05
+    static var cornerRadius: CGFloat = 14.0
+
+    static let pollInterval: TimeInterval = 1.0 / 60.0
+
     static var opacity: Double = 1.0
-    static var useGlow: Bool = false
+
+    // 0 = Border
+    // 1 = Glow
+    // 2 = Shadow
+
+    static var style: Int = 0
+
     static var glowSize: CGFloat = 20.0
+
+    static var shadowSize: CGFloat = 16.0
+    static var shadowIntensity: Double = 0.35
 }
 
-// MARK: - Border / Glow Drawing View
+
+// MARK: - Border Drawing View
 
 final class BorderView: NSView {
+
     var color: NSColor = .systemBlue
     var width: CGFloat = 3.0
-    var radius: CGFloat = 8.0
+    var radius: CGFloat = 14.0
     var opacity: Double = 1.0
-    var useGlow: Bool = false
+
+    var style: Int = 0
+
     var glowSize: CGFloat = 20.0
+
+    var shadowSize: CGFloat = 16.0
+    var shadowIntensity: Double = 0.35
+
     var targetRect: NSRect = .zero
-    var occluders: [NSRect] = []
 
-    override var isFlipped: Bool { false }
+    var occlusionRects: [NSRect] = []
 
-    override func draw(_ dirtyRect: NSRect) {
-        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
-
-        if useGlow {
-            drawGlowShadow(ctx: ctx)
-        } else {
-            drawBorder(ctx: ctx)
-        }
+    override var isFlipped: Bool {
+        false
     }
 
-    private func drawBorder(ctx: CGContext) {
-        var clipPath = CGPath(rect: targetRect, transform: nil)
-        for occluder in occluders {
-            clipPath = clipPath.subtracting(CGPath(rect: occluder, transform: nil))
+    override func draw(_ dirtyRect: NSRect) {
+
+        guard let ctx = NSGraphicsContext.current?.cgContext else {
+            return
+        }
+
+        guard !targetRect.isEmpty else {
+            return
         }
 
         ctx.saveGState()
-        ctx.addPath(clipPath)
-        ctx.clip()
+
+        applyOcclusionClipping(ctx: ctx)
+
+        switch style {
+
+        case 1:
+            drawGlow(ctx: ctx)
+
+        case 2:
+            drawDropShadow(ctx: ctx)
+
+        default:
+            drawBorder(ctx: ctx)
+        }
+
+        ctx.restoreGState()
+    }
+
+
+    // MARK: Foreground Occlusion
+
+    private func applyOcclusionClipping(ctx: CGContext) {
+
+        for occluder in occlusionRects {
+
+            let intersection = bounds.intersection(occluder)
+
+            guard !intersection.isNull,
+                  !intersection.isEmpty else {
+                continue
+            }
+
+            let path = CGMutablePath()
+
+            path.addRect(bounds)
+            path.addRect(intersection)
+
+            ctx.addPath(path)
+            ctx.clip(using: .evenOdd)
+        }
+    }
+
+
+    // MARK: Exterior Clipping
+
+    private func applyExteriorClipping(
+        ctx: CGContext,
+        outerRect: NSRect
+    ) {
+
+        let path = CGMutablePath()
+
+        path.addRect(outerRect)
+
+        path.addRoundedRect(
+            in: targetRect,
+            cornerWidth: radius,
+            cornerHeight: radius
+        )
+
+        ctx.addPath(path)
+        ctx.clip(using: .evenOdd)
+    }
+
+
+    // MARK: Border
+
+    private func drawBorder(ctx: CGContext) {
 
         let inset = width / 2.0
-        let rect = targetRect.insetBy(dx: inset, dy: inset)
-        let borderPath = CGPath(
+
+        let rect = targetRect.insetBy(
+            dx: inset,
+            dy: inset
+        )
+
+        let path = CGPath(
             roundedRect: rect,
-            cornerWidth: radius,
-            cornerHeight: radius,
+            cornerWidth: max(0, radius - inset),
+            cornerHeight: max(0, radius - inset),
             transform: nil
         )
-        ctx.setStrokeColor(color.withAlphaComponent(opacity).cgColor)
+
+        ctx.saveGState()
+
+        ctx.setStrokeColor(
+            color.withAlphaComponent(opacity).cgColor
+        )
+
         ctx.setLineWidth(width)
-        ctx.addPath(borderPath)
+
+        ctx.addPath(path)
         ctx.strokePath()
 
         ctx.restoreGState()
     }
 
-    private func drawGlowShadow(ctx: CGContext) {
-        let glowExtent = glowSize
-        let outerRect = targetRect.insetBy(dx: -glowExtent, dy: -glowExtent)
 
-        var clipPath = CGPath(rect: outerRect, transform: nil)
-        let windowPath = CGPath(
-            roundedRect: targetRect,
-            cornerWidth: radius,
-            cornerHeight: radius,
-            transform: nil
+    // MARK: Glow
+
+    private func drawGlow(ctx: CGContext) {
+
+        let extent = glowSize
+
+        let outerRect = targetRect.insetBy(
+            dx: -extent,
+            dy: -extent
         )
-        clipPath = clipPath.subtracting(windowPath)
-        for occluder in occluders {
-            clipPath = clipPath.subtracting(CGPath(rect: occluder, transform: nil))
-        }
 
         ctx.saveGState()
-        ctx.addPath(clipPath)
-        ctx.clip()
 
-        let passes = 28
-        for i in stride(from: passes - 1, through: 0, by: -1) {
+        applyExteriorClipping(
+            ctx: ctx,
+            outerRect: outerRect
+        )
+
+        let passes = 48
+
+        for i in 0..<passes {
+
             let t = CGFloat(i) / CGFloat(passes - 1)
-            let expand = (1.0 - t) * glowExtent
-            let alpha = pow(1.0 - t, 1.8) * opacity * 0.65
-            guard alpha > 0.004 else { continue }
 
-            let expandedRect = targetRect.insetBy(dx: -expand, dy: -expand)
-            let expandedRadius = radius + expand * 0.4
-            let expandedPath = CGPath(
-                roundedRect: expandedRect,
-                cornerWidth: expandedRadius,
-                cornerHeight: expandedRadius,
+            let expansion = extent * (1.0 - t)
+
+            let alpha = pow(
+                t,
+                1.8
+            ) * opacity * 0.30
+
+            if alpha < 0.002 {
+                continue
+            }
+
+            let rect = targetRect.insetBy(
+                dx: -expansion,
+                dy: -expansion
+            )
+
+            let path = CGPath(
+                roundedRect: rect,
+                cornerWidth: radius + expansion * 0.45,
+                cornerHeight: radius + expansion * 0.45,
                 transform: nil
             )
 
-            ctx.setFillColor(color.withAlphaComponent(alpha).cgColor)
-            ctx.addPath(expandedPath)
-            ctx.fillPath()
+            ctx.setStrokeColor(
+                color.withAlphaComponent(alpha).cgColor
+            )
+
+            ctx.setLineWidth(
+                max(1.0, extent / 12.0)
+            )
+
+            ctx.addPath(path)
+            ctx.strokePath()
+        }
+
+        ctx.restoreGState()
+    }
+
+
+    // MARK: Drop Shadow
+
+    private func drawDropShadow(ctx: CGContext) {
+
+        let extent = shadowSize
+
+        let offsetY = extent * 0.15
+
+        let outerRect = targetRect.insetBy(
+            dx: -extent * 1.5,
+            dy: -extent * 1.5 - offsetY
+        )
+
+        ctx.saveGState()
+
+        applyExteriorClipping(
+            ctx: ctx,
+            outerRect: outerRect
+        )
+
+        let passes = 36
+
+        for i in 0..<passes {
+
+            let t = CGFloat(i) / CGFloat(passes - 1)
+
+            let expansion = extent * t
+
+            let alpha = pow(
+                1.0 - t,
+                2.0
+            ) * shadowIntensity * opacity * 0.12
+
+            if alpha < 0.002 {
+                continue
+            }
+
+            let rect = targetRect.offsetBy(
+                dx: 0,
+                dy: -offsetY
+            ).insetBy(
+                dx: -expansion,
+                dy: -expansion
+            )
+
+            let path = CGPath(
+                roundedRect: rect,
+                cornerWidth: radius + expansion,
+                cornerHeight: radius + expansion,
+                transform: nil
+            )
+
+            ctx.setStrokeColor(
+                NSColor.black.withAlphaComponent(alpha).cgColor
+            )
+
+            ctx.setLineWidth(
+                max(1.0, extent / 9.0)
+            )
+
+            ctx.addPath(path)
+            ctx.strokePath()
         }
 
         ctx.restoreGState()
     }
 }
 
+
 // MARK: - Overlay Panel
 
 final class OverlayPanel: NSPanel {
-    override var canBecomeKey: Bool { false }
-    override var canBecomeMain: Bool { false }
+
+    override var canBecomeKey: Bool {
+        false
+    }
+
+    override var canBecomeMain: Bool {
+        false
+    }
 }
+
 
 // MARK: - Color Dot Button
 
 final class ColorDotButton: NSButton {
+
     var dotColor: NSColor = .blue {
-        didSet { needsDisplay = true }
+        didSet {
+            needsDisplay = true
+        }
     }
-    var isSelectedDot: Bool = false {
-        didSet { needsDisplay = true }
+
+    var isSelectedDot = false {
+        didSet {
+            needsDisplay = true
+        }
     }
 
     override init(frame frameRect: NSRect) {
+
         super.init(frame: frameRect)
+
         isBordered = false
         title = ""
+
         wantsLayer = true
     }
 
-    required init?(coder: NSCoder) { fatalError() }
+    required init?(coder: NSCoder) {
+        fatalError()
+    }
 
     override func draw(_ dirtyRect: NSRect) {
-        let d: CGFloat = 20
-        let rect = NSRect(x: (bounds.width - d) / 2, y: (bounds.height - d) / 2, width: d, height: d)
+
+        let diameter: CGFloat = 20
+
+        let rect = NSRect(
+            x: (bounds.width - diameter) / 2,
+            y: (bounds.height - diameter) / 2,
+            width: diameter,
+            height: diameter
+        )
 
         let path = NSBezierPath(ovalIn: rect)
+
         dotColor.setFill()
         path.fill()
 
         if isSelectedDot {
-            let ringRect = rect.insetBy(dx: -2, dy: -2)
+
+            let ringRect = rect.insetBy(
+                dx: -2,
+                dy: -2
+            )
+
             let ring = NSBezierPath(ovalIn: ringRect)
+
             NSColor.labelColor.setStroke()
+
             ring.lineWidth = 2
             ring.stroke()
         }
     }
 }
 
-// MARK: - Preferences Popover Content
+
+// MARK: - Preferences
 
 final class PreferencesView: NSView {
-    var colorDots: [ColorDotButton] = []
-    let customColorButton = NSButton()
-    let widthSlider = NSSlider()
-    let widthLabel = NSTextField(labelWithString: "3 pt")
-    let radiusSlider = NSSlider()
-    let radiusLabel = NSTextField(labelWithString: "8 pt")
-    let opacitySlider = NSSlider()
-    let opacityLabel = NSTextField(labelWithString: "100%")
-    let styleSegment = NSSegmentedControl()
-    let glowSlider = NSSlider()
-    let glowLabel = NSTextField(labelWithString: "20 pt")
 
     weak var delegate: AppDelegate?
-    private var colorPanel: NSColorPanel!
+
+    private var colorDots: [ColorDotButton] = []
+
+    private let customColorButton = NSButton()
+
+    private let styleSegment = NSSegmentedControl()
+
+    private let widthSlider = NSSlider()
+    private let radiusSlider = NSSlider()
+    private let opacitySlider = NSSlider()
+
+    private let glowSlider = NSSlider()
+
+    private let shadowSizeSlider = NSSlider()
+    private let shadowIntensitySlider = NSSlider()
+
+    private let widthValue = NSTextField(labelWithString: "")
+    private let radiusValue = NSTextField(labelWithString: "")
+    private let opacityValue = NSTextField(labelWithString: "")
+
+    private let glowValue = NSTextField(labelWithString: "")
+
+    private let shadowSizeValue = NSTextField(labelWithString: "")
+    private let shadowIntensityValue = NSTextField(labelWithString: "")
+
+    private let contentStack = NSStackView()
+
+    private let borderSettingsStack = NSStackView()
+    private let glowSettingsStack = NSStackView()
+    private let shadowSettingsStack = NSStackView()
 
     private let presetColors: [(String, NSColor)] = [
+
         ("Blue", .systemBlue),
         ("White", .white),
-        ("Light Grey", NSColor(white: 0.75, alpha: 1.0)),
-        ("Dark Grey", NSColor(white: 0.3, alpha: 1.0)),
-        ("Red", .systemRed),
+        ("Light Grey", NSColor(white: 0.75, alpha: 1)),
+        ("Dark Grey", NSColor(white: 0.3, alpha: 1)),
+        ("Red", .systemRed)
+
     ]
 
+
     override init(frame frameRect: NSRect) {
+
         super.init(frame: frameRect)
+
         setup()
     }
 
-    required init?(coder: NSCoder) { fatalError() }
+    required init?(coder: NSCoder) {
+        fatalError()
+    }
+
+
+    // MARK: Setup
 
     private func setup() {
-        let w: CGFloat = 260
-        var y: CGFloat = 340
 
-        // --- Color ---
-        addSubview(sectionLabel("Color", y: y))
-        y -= 28
+        wantsLayer = true
 
-        let dotSize: CGFloat = 28
-        var dotX: CGFloat = 20
+        contentStack.orientation = .vertical
+        contentStack.alignment = .leading
+        contentStack.distribution = .fill
+        contentStack.spacing = 12
+
+        contentStack.translatesAutoresizingMaskIntoConstraints = false
+
+        addSubview(contentStack)
+
+        NSLayoutConstraint.activate([
+
+            contentStack.topAnchor.constraint(
+                equalTo: topAnchor,
+                constant: 20
+            ),
+
+            contentStack.leadingAnchor.constraint(
+                equalTo: leadingAnchor,
+                constant: 20
+            ),
+
+            contentStack.trailingAnchor.constraint(
+                equalTo: trailingAnchor,
+                constant: -20
+            )
+
+        ])
+
+
+        // COLOR
+
+        addSectionTitle("Color")
+
+        let colorRow = NSStackView()
+
+        colorRow.orientation = .horizontal
+        colorRow.alignment = .centerY
+        colorRow.spacing = 9
+
         for (name, color) in presetColors {
-            let dot = ColorDotButton(frame: NSRect(x: dotX, y: y, width: dotSize, height: dotSize))
+
+            let dot = ColorDotButton(
+                frame: NSRect(
+                    x: 0,
+                    y: 0,
+                    width: 28,
+                    height: 28
+                )
+            )
+
             dot.dotColor = color
-            dot.isSelectedDot = (color == Config.borderColor)
+
+            dot.isSelectedDot = color.isEqual(
+                Config.borderColor
+            )
+
+            dot.toolTip = name
+
             dot.target = self
             dot.action = #selector(colorDotClicked(_:))
-            dot.toolTip = name
-            addSubview(dot)
+
             colorDots.append(dot)
-            dotX += dotSize + 4
+
+            dot.widthAnchor.constraint(
+                equalToConstant: 28
+            ).isActive = true
+
+            dot.heightAnchor.constraint(
+                equalToConstant: 28
+            ).isActive = true
+
+            colorRow.addArrangedSubview(dot)
         }
 
-        customColorButton.frame = NSRect(x: dotX + 4, y: y, width: 56, height: dotSize)
-        customColorButton.title = "Custom"
+
+        // Custom color button.
+        // Opens the shared macOS color panel directly.
+
+        customColorButton.title = ""
+
+        customColorButton.image = NSImage(
+            systemSymbolName: "paintpalette",
+            accessibilityDescription: "Choose Custom Color"
+        )
+
+        customColorButton.imagePosition = .imageOnly
         customColorButton.bezelStyle = .rounded
-        customColorButton.font = .systemFont(ofSize: 11)
+        customColorButton.isBordered = true
+
+        customColorButton.toolTip = "Choose a custom color"
+
         customColorButton.target = self
-        customColorButton.action = #selector(customColorClicked)
-        addSubview(customColorButton)
-        y -= 38
+        customColorButton.action = #selector(
+            openCustomColorPicker
+        )
 
-        // --- Border Width ---
-        addSubview(sectionLabel("Border Width", y: y))
-        y -= 24
+        customColorButton.widthAnchor.constraint(
+            equalToConstant: 28
+        ).isActive = true
 
-        widthSlider.frame = NSRect(x: 20, y: y, width: w - 100, height: 20)
-        widthSlider.minValue = 1
-        widthSlider.maxValue = 12
-        widthSlider.doubleValue = Config.borderWidth
-        widthSlider.target = self
-        widthSlider.action = #selector(widthChanged(_:))
-        addSubview(widthSlider)
+        customColorButton.heightAnchor.constraint(
+            equalToConstant: 28
+        ).isActive = true
 
-        widthLabel.frame = NSRect(x: w - 60, y: y, width: 40, height: 18)
-        widthLabel.alignment = .right
-        addSubview(widthLabel)
-        y -= 32
+        colorRow.addArrangedSubview(customColorButton)
 
-        // --- Corner Radius ---
-        addSubview(sectionLabel("Corner Radius", y: y))
-        y -= 24
+        contentStack.addArrangedSubview(colorRow)
 
-        radiusSlider.frame = NSRect(x: 20, y: y, width: w - 100, height: 20)
-        radiusSlider.minValue = 0
-        radiusSlider.maxValue = 24
-        radiusSlider.doubleValue = Config.cornerRadius
-        radiusSlider.target = self
-        radiusSlider.action = #selector(radiusChanged(_:))
-        addSubview(radiusSlider)
 
-        radiusLabel.frame = NSRect(x: w - 60, y: y, width: 40, height: 18)
-        radiusLabel.alignment = .right
-        addSubview(radiusLabel)
-        y -= 32
+        addSeparator()
 
-        // --- Opacity ---
-        addSubview(sectionLabel("Opacity", y: y))
-        y -= 24
 
-        opacitySlider.frame = NSRect(x: 20, y: y, width: w - 100, height: 20)
-        opacitySlider.minValue = 0
-        opacitySlider.maxValue = 1
-        opacitySlider.doubleValue = Config.opacity
-        opacitySlider.target = self
-        opacitySlider.action = #selector(opacityChanged(_:))
-        addSubview(opacitySlider)
+        // STYLE
 
-        opacityLabel.frame = NSRect(x: w - 60, y: y, width: 40, height: 18)
-        opacityLabel.alignment = .right
-        addSubview(opacityLabel)
-        y -= 36
+        addSectionTitle("Highlight Style")
 
-        // --- Style ---
-        addSubview(sectionLabel("Style", y: y))
-        y -= 28
+        styleSegment.segmentCount = 3
 
-        styleSegment.segmentCount = 2
         styleSegment.setLabel("Border", forSegment: 0)
         styleSegment.setLabel("Glow", forSegment: 1)
+        styleSegment.setLabel("Shadow", forSegment: 2)
+
+        styleSegment.selectedSegment = Config.style
+
         styleSegment.trackingMode = .selectOne
-        styleSegment.selectedSegment = Config.useGlow ? 1 : 0
-        styleSegment.frame = NSRect(x: 20, y: y, width: 160, height: 24)
+
         styleSegment.target = self
         styleSegment.action = #selector(styleChanged(_:))
-        addSubview(styleSegment)
-        y -= 32
 
-        // --- Glow Size ---
-        addSubview(sectionLabel("Glow Size", y: y))
-        y -= 24
+        styleSegment.widthAnchor.constraint(
+            equalToConstant: 220
+        ).isActive = true
 
-        glowSlider.frame = NSRect(x: 20, y: y, width: w - 100, height: 20)
-        glowSlider.minValue = 4
-        glowSlider.maxValue = 48
-        glowSlider.doubleValue = Config.glowSize
-        glowSlider.isEnabled = Config.useGlow
-        glowSlider.target = self
-        glowSlider.action = #selector(glowChanged(_:))
-        addSubview(glowSlider)
+        contentStack.addArrangedSubview(styleSegment)
 
-        glowLabel.frame = NSRect(x: w - 60, y: y, width: 40, height: 18)
-        glowLabel.alignment = .right
-        glowLabel.isEnabled = Config.useGlow
-        addSubview(glowLabel)
 
-        // Color panel for "Custom"
-        colorPanel = NSColorPanel.shared
-        colorPanel.isContinuous = true
-        colorPanel.showsAlpha = true
-        colorPanel.setTarget(self)
-        colorPanel.setAction(#selector(colorPanelChanged(_:)))
-    }
+        addSeparator()
 
-    private func sectionLabel(_ text: String, y: CGFloat) -> NSTextField {
-        let label = NSTextField(labelWithString: text)
-        label.font = .systemFont(ofSize: 11, weight: .medium)
-        label.textColor = .secondaryLabelColor
-        label.frame = NSRect(x: 20, y: y, width: 200, height: 16)
-        return label
-    }
 
-    // MARK: Actions
+        // BORDER SETTINGS
 
-    @objc private func colorDotClicked(_ sender: ColorDotButton) {
-        Config.borderColor = sender.dotColor
-        for dot in colorDots {
-            dot.isSelectedDot = (dot === sender)
+        addSectionTitle("Border Settings")
+
+        configureSlider(
+            widthSlider,
+            value: widthValue,
+            min: 1,
+            max: 12,
+            initial: Config.borderWidth,
+            action: #selector(widthChanged(_:))
+        )
+
+        borderSettingsStack.addArrangedSubview(
+            makeSliderRow(
+                title: "Width",
+                slider: widthSlider,
+                value: widthValue
+            )
+        )
+
+
+        configureSlider(
+            radiusSlider,
+            value: radiusValue,
+            min: 0,
+            max: 24,
+            initial: Config.cornerRadius,
+            action: #selector(radiusChanged(_:))
+        )
+
+        borderSettingsStack.addArrangedSubview(
+            makeSliderRow(
+                title: "Corner Radius",
+                slider: radiusSlider,
+                value: radiusValue
+            )
+        )
+
+
+        // GLOW SETTINGS
+
+        configureSlider(
+            glowSlider,
+            value: glowValue,
+            min: 4,
+            max: 48,
+            initial: Config.glowSize,
+            action: #selector(glowChanged(_:))
+        )
+
+        glowSettingsStack.addArrangedSubview(
+            makeSliderRow(
+                title: "Glow Size",
+                slider: glowSlider,
+                value: glowValue
+            )
+        )
+
+
+        // SHADOW SETTINGS
+
+        configureSlider(
+            shadowSizeSlider,
+            value: shadowSizeValue,
+            min: 4,
+            max: 48,
+            initial: Config.shadowSize,
+            action: #selector(shadowSizeChanged(_:))
+        )
+
+        shadowSettingsStack.addArrangedSubview(
+            makeSliderRow(
+                title: "Shadow Size",
+                slider: shadowSizeSlider,
+                value: shadowSizeValue
+            )
+        )
+
+
+        configureSlider(
+            shadowIntensitySlider,
+            value: shadowIntensityValue,
+            min: 0,
+            max: 1,
+            initial: Config.shadowIntensity,
+            action: #selector(shadowIntensityChanged(_:))
+        )
+
+        shadowSettingsStack.addArrangedSubview(
+            makeSliderRow(
+                title: "Intensity",
+                slider: shadowIntensitySlider,
+                value: shadowIntensityValue
+            )
+        )
+
+
+        // OPACITY APPLIES TO ALL THREE STYLES.
+
+        configureSlider(
+            opacitySlider,
+            value: opacityValue,
+            min: 0,
+            max: 1,
+            initial: Config.opacity,
+            action: #selector(opacityChanged(_:))
+        )
+
+
+        // Configure the settings stacks.
+
+        for stack in [
+            borderSettingsStack,
+            glowSettingsStack,
+            shadowSettingsStack
+        ] {
+
+            stack.orientation = .vertical
+            stack.alignment = .leading
+            stack.spacing = 10
         }
-        customColorButton.title = "Custom"
+
+
+        contentStack.addArrangedSubview(borderSettingsStack)
+        contentStack.addArrangedSubview(glowSettingsStack)
+        contentStack.addArrangedSubview(shadowSettingsStack)
+
+
+        // Opacity
+
+        contentStack.addArrangedSubview(
+            makeSliderRow(
+                title: "Opacity",
+                slider: opacitySlider,
+                value: opacityValue
+            )
+        )
+
+
+        addSeparator()
+
+
+        // QUIT
+
+        let quitButton = NSButton(
+            title: "Quit HoverBorder",
+            target: NSApp,
+            action: #selector(NSApplication.terminate(_:))
+        )
+
+        quitButton.bezelStyle = .rounded
+
+        quitButton.widthAnchor.constraint(
+            equalToConstant: 220
+        ).isActive = true
+
+        contentStack.addArrangedSubview(quitButton)
+
+
+        updateStyleControls()
+    }
+
+
+    // MARK: Layout Helpers
+
+    private func addSectionTitle(_ title: String) {
+
+        let label = NSTextField(labelWithString: title)
+
+        label.font = .systemFont(
+            ofSize: 11,
+            weight: .semibold
+        )
+
+        label.textColor = .secondaryLabelColor
+
+        contentStack.addArrangedSubview(label)
+    }
+
+
+    private func addSeparator() {
+
+        let separator = NSBox()
+
+        separator.boxType = .separator
+
+        separator.widthAnchor.constraint(
+            equalToConstant: 220
+        ).isActive = true
+
+        contentStack.addArrangedSubview(separator)
+    }
+
+
+    private func makeSliderRow(
+        title: String,
+        slider: NSSlider,
+        value: NSTextField
+    ) -> NSStackView {
+
+        let container = NSStackView()
+
+        container.orientation = .vertical
+        container.alignment = .leading
+        container.spacing = 3
+
+        let header = NSStackView()
+
+        header.orientation = .horizontal
+        header.distribution = .equalSpacing
+        header.alignment = .centerY
+
+        let label = NSTextField(labelWithString: title)
+
+        label.font = .systemFont(ofSize: 12)
+
+        value.font = .monospacedDigitSystemFont(
+            ofSize: 11,
+            weight: .regular
+        )
+
+        value.textColor = .secondaryLabelColor
+
+        value.alignment = .right
+
+        header.addArrangedSubview(label)
+        header.addArrangedSubview(value)
+
+        container.addArrangedSubview(header)
+        container.addArrangedSubview(slider)
+
+        slider.widthAnchor.constraint(
+            equalToConstant: 220
+        ).isActive = true
+
+        return container
+    }
+
+
+    private func configureSlider(
+        _ slider: NSSlider,
+        value: NSTextField,
+        min: Double,
+        max: Double,
+        initial: Double,
+        action: Selector
+    ) {
+
+        slider.minValue = min
+        slider.maxValue = max
+        slider.doubleValue = initial
+
+        slider.target = self
+        slider.action = action
+
+        if slider === opacitySlider ||
+            slider === shadowIntensitySlider {
+
+            updateValueLabel(
+                value,
+                number: initial,
+                percentage: true
+            )
+
+        } else {
+
+            updateValueLabel(
+                value,
+                number: initial
+            )
+        }
+    }
+
+
+    private func updateValueLabel(
+        _ label: NSTextField,
+        number: Double,
+        percentage: Bool = false
+    ) {
+
+        if percentage {
+
+            label.stringValue =
+                "\(Int(number * 100))%"
+
+        } else {
+
+            label.stringValue =
+                "\(Int(number)) pt"
+        }
+    }
+
+
+    // MARK: Context-Sensitive Settings
+
+    private func updateStyleControls() {
+
+        borderSettingsStack.isHidden = Config.style != 0
+
+        glowSettingsStack.isHidden = Config.style != 1
+
+        shadowSettingsStack.isHidden = Config.style != 2
+
+        needsLayout = true
+    }
+
+
+    // MARK: Color Selection
+
+    @objc private func colorDotClicked(
+        _ sender: ColorDotButton
+    ) {
+
+        Config.borderColor = sender.dotColor
+
+        updateColorDots()
+
         delegate?.applySettings()
     }
 
-    @objc private func customColorClicked() {
+
+    // Opens the native macOS color panel explicitly.
+
+    @objc private func openCustomColorPicker() {
+
+        let colorPanel = NSColorPanel.shared
+
+        colorPanel.setTarget(self)
+
+        colorPanel.setAction(
+            #selector(customColorChanged(_:))
+        )
+
+        colorPanel.isContinuous = true
+        colorPanel.showsAlpha = false
+
         colorPanel.color = Config.borderColor
-        colorPanel.orderFront(nil)
+
+        colorPanel.title = "HoverBorder Color"
+
+        colorPanel.orderFrontRegardless()
+        colorPanel.makeKey()
     }
 
-    @objc private func colorPanelChanged(_ sender: NSColorPanel) {
+
+    // Receives live color changes from NSColorPanel.
+
+    @objc private func customColorChanged(
+        _ sender: NSColorPanel
+    ) {
+
         Config.borderColor = sender.color
-        for dot in colorDots { dot.isSelectedDot = false }
-        customColorButton.title = "Custom"
+
+        updateColorDots()
+
         delegate?.applySettings()
     }
+
+
+    private func updateColorDots() {
+
+        for dot in colorDots {
+
+            dot.isSelectedDot = dot.dotColor.isEqual(
+                Config.borderColor
+            )
+        }
+    }
+
+
+    // MARK: Style
+
+    @objc private func styleChanged(
+        _ sender: NSSegmentedControl
+    ) {
+
+        Config.style = sender.selectedSegment
+
+        updateStyleControls()
+
+        delegate?.applySettings()
+    }
+
+
+    // MARK: Border Width
 
     @objc private func widthChanged(_ sender: NSSlider) {
+
         Config.borderWidth = sender.doubleValue
-        widthLabel.stringValue = "\(Int(Config.borderWidth)) pt"
+
+        updateValueLabel(
+            widthValue,
+            number: Config.borderWidth
+        )
+
         delegate?.applySettings()
     }
+
+
+    // MARK: Corner Radius
 
     @objc private func radiusChanged(_ sender: NSSlider) {
+
         Config.cornerRadius = sender.doubleValue
-        radiusLabel.stringValue = "\(Int(Config.cornerRadius)) pt"
+
+        updateValueLabel(
+            radiusValue,
+            number: Config.cornerRadius
+        )
+
         delegate?.applySettings()
     }
+
+
+    // MARK: Opacity
 
     @objc private func opacityChanged(_ sender: NSSlider) {
+
         Config.opacity = sender.doubleValue
-        opacityLabel.stringValue = "\(Int(Config.opacity * 100))%"
+
+        updateValueLabel(
+            opacityValue,
+            number: Config.opacity,
+            percentage: true
+        )
+
         delegate?.applySettings()
     }
 
-    @objc private func styleChanged(_ sender: NSSegmentedControl) {
-        Config.useGlow = (sender.selectedSegment == 1)
-        glowSlider.isEnabled = Config.useGlow
-        glowLabel.isEnabled = Config.useGlow
-        delegate?.applySettings()
-    }
+
+    // MARK: Glow
 
     @objc private func glowChanged(_ sender: NSSlider) {
+
         Config.glowSize = sender.doubleValue
-        glowLabel.stringValue = "\(Int(Config.glowSize)) pt"
+
+        updateValueLabel(
+            glowValue,
+            number: Config.glowSize
+        )
+
+        delegate?.applySettings()
+    }
+
+
+    // MARK: Shadow
+
+    @objc private func shadowSizeChanged(_ sender: NSSlider) {
+
+        Config.shadowSize = sender.doubleValue
+
+        updateValueLabel(
+            shadowSizeValue,
+            number: Config.shadowSize
+        )
+
+        delegate?.applySettings()
+    }
+
+
+    @objc private func shadowIntensityChanged(
+        _ sender: NSSlider
+    ) {
+
+        Config.shadowIntensity = sender.doubleValue
+
+        updateValueLabel(
+            shadowIntensityValue,
+            number: Config.shadowIntensity,
+            percentage: true
+        )
+
         delegate?.applySettings()
     }
 }
 
+
 // MARK: - App Delegate
 
-class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private var panel: OverlayPanel!
     private var borderView: BorderView!
+
     private var timer: Timer?
+
     private var statusItem: NSStatusItem!
     private var popover: NSPopover!
+
     private var prefsView: PreferencesView!
 
-    func applicationDidFinishLaunching(_ notification: Notification) {
+    private var screenFrame: NSRect = .zero
+
+    private var isPopoverOpen = false
+
+    private var lastTargetWindowID: Int = 0
+
+
+    // Processes that should never be highlighted.
+
+    private let excludedOwners: Set<String> = [
+
+        "Dock",
+        "WindowServer",
+        "SystemUIServer",
+        "ControlCenter",
+        "Notification Center",
+
+        "QuickLookUIService",
+        "com.apple.quicklook.ThumbnailsAgent",
+
+        "WindowManager",
+        "StageManager"
+
+    ]
+
+
+    // MARK: Launch
+
+    func applicationDidFinishLaunching(
+        _ notification: Notification
+    ) {
+
         setupStatusItem()
+
         setupOverlay()
+
         setupPopover()
+
         startPolling()
     }
 
+
+    // MARK: Status Item
+
     private func setupStatusItem() {
-        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        statusItem.button?.image = NSImage(systemSymbolName: "rectangle.dashed", accessibilityDescription: "HoverBorder")
+
+        statusItem = NSStatusBar.system.statusItem(
+            withLength: NSStatusItem.variableLength
+        )
+
+        statusItem.button?.image = NSImage(
+            systemSymbolName: "rectangle.dashed",
+            accessibilityDescription: "HoverBorder"
+        )
+
         statusItem.button?.target = self
+
         statusItem.button?.action = #selector(togglePopover)
     }
 
+
+    // MARK: Overlay
+
     private func setupOverlay() {
-        let screenFrame = NSScreen.screens.reduce(NSRect.zero) { $0.union($1.frame) }
+
+        screenFrame = NSScreen.screens.reduce(
+            NSRect.zero
+        ) {
+            $0.union($1.frame)
+        }
 
         panel = OverlayPanel(
             contentRect: screenFrame,
-            styleMask: [.borderless, .nonactivatingPanel],
+            styleMask: [
+                .borderless,
+                .nonactivatingPanel
+            ],
             backing: .buffered,
             defer: false
         )
-        panel.level = .floating
+
+        panel.level = .normal
+
         panel.isOpaque = false
         panel.backgroundColor = .clear
+
         panel.ignoresMouseEvents = true
+
         panel.hasShadow = false
+
         panel.hidesOnDeactivate = false
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
 
-        borderView = BorderView(frame: screenFrame)
+        panel.collectionBehavior = [
+            .canJoinAllSpaces,
+            .fullScreenAuxiliary,
+            .stationary
+        ]
+
+        borderView = BorderView(
+            frame: NSRect(
+                origin: .zero,
+                size: screenFrame.size
+            )
+        )
+
         applySettings()
-        borderView.isHidden = true
-        panel.contentView = borderView
 
-        panel.orderFrontRegardless()
+        borderView.isHidden = true
+
+        panel.contentView = borderView
     }
 
+
+    // MARK: Preferences
+
     private func setupPopover() {
-        prefsView = PreferencesView(frame: NSRect(x: 0, y: 0, width: 260, height: 380))
+
+        prefsView = PreferencesView(
+            frame: NSRect(
+                x: 0,
+                y: 0,
+                width: 260,
+                height: 460
+            )
+        )
+
         prefsView.delegate = self
 
         popover = NSPopover()
-        let vc = NSViewController()
-        vc.view = prefsView
-        popover.contentViewController = vc
+
+        let controller = NSViewController()
+
+        controller.view = prefsView
+
+        controller.preferredContentSize = NSSize(
+            width: 260,
+            height: 460
+        )
+
+        popover.contentViewController = controller
+
+        // Transient restores normal click-away dismissal.
+
         popover.behavior = .transient
+
         popover.animates = true
+
+        popover.delegate = self
     }
 
-    private func startPolling() {
-        timer = Timer.scheduledTimer(withTimeInterval: Config.pollInterval, repeats: true) { [weak self] _ in
-            self?.updateBorder()
-        }
-    }
 
     @objc private func togglePopover() {
-        guard let button = statusItem.button else { return }
+
+        guard let button = statusItem.button else {
+            return
+        }
+
         if popover.isShown {
+
             popover.performClose(nil)
+
         } else {
-            popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+
+            popover.show(
+                relativeTo: button.bounds,
+                of: button,
+                preferredEdge: .minY
+            )
         }
     }
 
+
+    // MARK: Polling
+
+    private func startPolling() {
+
+        let pollingTimer = Timer(
+            timeInterval: Config.pollInterval,
+            repeats: true
+        ) { [weak self] _ in
+
+            self?.updateBorder()
+        }
+
+        timer = pollingTimer
+
+        RunLoop.main.add(
+            pollingTimer,
+            forMode: .common
+        )
+    }
+
+
+    // MARK: Settings
+
     func applySettings() {
+
+        guard borderView != nil else {
+            return
+        }
+
         borderView.color = Config.borderColor
+
         borderView.width = Config.borderWidth
+
         borderView.radius = Config.cornerRadius
+
         borderView.opacity = Config.opacity
-        borderView.useGlow = Config.useGlow
+
+        borderView.style = Config.style
+
         borderView.glowSize = Config.glowSize
+
+        borderView.shadowSize = Config.shadowSize
+
+        borderView.shadowIntensity = Config.shadowIntensity
+
         borderView.needsDisplay = true
     }
 
+
+    // MARK: Window Detection
+
     private func updateBorder() {
+
+        if isPopoverOpen {
+
+            hideBorder()
+
+            return
+        }
+
         let mouse = NSEvent.mouseLocation
+
         let info = CGWindowListCopyWindowInfo(
-            [.optionOnScreenOnly, .excludeDesktopElements],
+            [
+                .optionOnScreenOnly,
+                .excludeDesktopElements
+            ],
             kCGNullWindowID
         ) as? [[String: Any]] ?? []
 
         let ourPID = ProcessInfo.processInfo.processIdentifier
-        let primaryHeight = NSScreen.screens[0].frame.height
 
+        // Convert CGWindow top-left coordinates into AppKit
+        // bottom-left coordinates.
+
+        let primaryHeight =
+            NSScreen.screens.first(where: {
+                $0.frame.origin == .zero
+            })?.frame.height
+            ?? NSScreen.screens.first?.frame.height
+            ?? 0
+
+
+        var targetWindowID: Int?
         var targetRect: NSRect?
-        var occluders: [NSRect] = []
-        var targetIndex: Int?
 
-        for (i, entry) in info.enumerated() {
-            guard let pid = entry[kCGWindowOwnerPID as String] as? Int, pid != ourPID else { continue }
-            guard let layer = entry[kCGWindowLayer as String] as? Int, layer == 0 else { continue }
-            guard let boundsDict = entry[kCGWindowBounds as String] as? [String: Any] else { continue }
-            guard let x = boundsDict["X"] as? Double,
-                  let y = boundsDict["Y"] as? Double,
-                  let w = boundsDict["Width"] as? Double,
-                  let h = boundsDict["Height"] as? Double else { continue }
+        var foregroundRects: [NSRect] = []
 
-            let nsRect = NSRect(x: x, y: primaryHeight - y - h, width: w, height: h)
-            if nsRect.contains(mouse) {
-                targetRect = nsRect
-                targetIndex = i
+
+        // CGWindowListCopyWindowInfo returns windows
+        // in front-to-back order.
+
+        for entry in info {
+
+            guard let pid = entry[
+                kCGWindowOwnerPID as String
+            ] as? Int else {
+                continue
+            }
+
+            // Ignore our own overlay and preferences.
+
+            if pid == ourPID {
+                continue
+            }
+
+
+            guard let bounds = entry[
+                kCGWindowBounds as String
+            ] as? [String: Any] else {
+                continue
+            }
+
+            guard
+
+                let x = bounds["X"] as? Double,
+
+                let y = bounds["Y"] as? Double,
+
+                let w = bounds["Width"] as? Double,
+
+                let h = bounds["Height"] as? Double
+
+            else {
+                continue
+            }
+
+
+            let rect = NSRect(
+                x: x,
+                y: primaryHeight - y - h,
+                width: w,
+                height: h
+            )
+
+
+            guard !rect.isEmpty else {
+                continue
+            }
+
+
+            let containsMouse = rect.contains(mouse)
+
+
+            // The first window beneath the mouse determines
+            // whether an application window can be highlighted.
+
+            if containsMouse {
+
+                let ownerName = entry[
+                    kCGWindowOwnerName as String
+                ] as? String ?? ""
+
+                let layer = entry[
+                    kCGWindowLayer as String
+                ] as? Int ?? -1
+
+                guard layer == 0,
+                      !excludedOwners.contains(ownerName) else {
+
+                    hideBorder()
+                    return
+                }
+
+
+                guard let windowNumber = entry[
+                    kCGWindowNumber as String
+                ] as? Int,
+                windowNumber > 0 else {
+
+                    hideBorder()
+                    return
+                }
+
+
+                targetWindowID = windowNumber
+
+                targetRect = rect
+
                 break
             }
+
+
+            // Every window before the target is treated as
+            // an occluder.
+
+            foregroundRects.append(rect)
         }
 
-        if let tRect = targetRect, let tIdx = targetIndex {
-            for i in 0..<tIdx {
-                let entry = info[i]
-                guard let pid = entry[kCGWindowOwnerPID as String] as? Int, pid != ourPID else { continue }
-                guard let layer = entry[kCGWindowLayer as String] as? Int, layer == 0 else { continue }
-                guard let boundsDict = entry[kCGWindowBounds as String] as? [String: Any] else { continue }
-                guard let x = boundsDict["X"] as? Double,
-                      let y = boundsDict["Y"] as? Double,
-                      let w = boundsDict["Width"] as? Double,
-                      let h = boundsDict["Height"] as? Double else { continue }
 
-                let nsRect = NSRect(x: x, y: primaryHeight - y - h, width: w, height: h)
-                if tRect.intersects(nsRect) {
-                    occluders.append(nsRect)
-                }
-            }
+        guard let target = targetRect,
+              let targetID = targetWindowID else {
+
+            hideBorder()
+            return
         }
 
-        if let tRect = targetRect {
-            borderView.isHidden = false
-            borderView.targetRect = tRect
-            borderView.occluders = occluders
-            borderView.needsDisplay = true
-        } else {
-            borderView.isHidden = true
+
+        // Convert the target rectangle into overlay coordinates.
+
+        let localTarget = target.offsetBy(
+            dx: -screenFrame.origin.x,
+            dy: -screenFrame.origin.y
+        )
+
+        borderView.targetRect = localTarget
+
+
+        // Convert foreground windows into overlay coordinates.
+
+        borderView.occlusionRects = foregroundRects.map { rect in
+
+            rect.offsetBy(
+                dx: -screenFrame.origin.x,
+                dy: -screenFrame.origin.y
+            )
         }
+
+
+        borderView.isHidden = false
+
+        borderView.needsDisplay = true
+
+
+        // Place the overlay immediately above the target window.
+        // Explicit clipping also prevents drawing over foreground
+        // windows if the compositor's stacking order changes.
+
+        panel.order(
+            .above,
+            relativeTo: targetID
+        )
+
+        lastTargetWindowID = targetID
+    }
+
+
+    // MARK: Hide Border
+
+    private func hideBorder() {
+
+        borderView.isHidden = true
+
+        borderView.occlusionRects = []
+
+        if panel.isVisible {
+            panel.orderOut(nil)
+        }
+
+        lastTargetWindowID = 0
     }
 }
 
-// MARK: - Entry point
+
+// MARK: - Popover Delegate
+
+extension AppDelegate: NSPopoverDelegate {
+
+    func popoverWillShow(_ notification: Notification) {
+
+        isPopoverOpen = true
+
+        hideBorder()
+    }
+
+
+    func popoverDidClose(_ notification: Notification) {
+
+        isPopoverOpen = false
+    }
+}
+
+
+// MARK: - Entry Point
 
 @main
 enum HoverBorderMain {
+
     static func main() {
+
         let app = NSApplication.shared
+
         let delegate = AppDelegate()
+
         app.delegate = delegate
+
         app.setActivationPolicy(.accessory)
+
         app.run()
     }
 }
